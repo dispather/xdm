@@ -784,6 +784,13 @@ namespace XDM.Core
                     menu.Enabled = true;
                 }
             }
+            else if (selectedRows.Count > 1)
+            {
+                peer.MenuItemMap["downloadAgain"].Enabled = true;
+                peer.MenuItemMap["copyURL1"].Enabled = true;
+                peer.MenuItemMap["copyFile"].Enabled = true;
+                peer.MenuItemMap["openFolder"].Enabled = true;
+            }
         }
 
         public void InstallLatestFFmpeg()
