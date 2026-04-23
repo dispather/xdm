@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,6 +11,10 @@ namespace XDM.Core.IO
     public static class TransactedIO
     {
         private static readonly byte[] marker = new[] { (byte)'E', (byte)'N', (byte)'D', (byte)'.' };
+        private static readonly ConcurrentDictionary<string, object> fileLocks = new();
+
+        private static object GetLock(string fileName, string folder)
+            => fileLocks.GetOrAdd(Path.Combine(folder, fileName), _ => new object());
 
         public static bool Write(string text, string fileName, string folder)
         {
@@ -91,23 +96,21 @@ namespace XDM.Core.IO
 
         public static bool ReadStream(string fileName, string folder, StreamCallback callback)
         {
-            var name1 = Path.Combine(folder, $"{fileName}.1");
-            var name2 = Path.Combine(folder, $"{fileName}.2");
-            //var name3 = Path.Combine(folder, $"{fileName}.3");
+            lock (GetLock(fileName, folder))
+            {
+                var name1 = Path.Combine(folder, $"{fileName}.1");
+                var name2 = Path.Combine(folder, $"{fileName}.2");
 
-            if (File.Exists(name1) && ReadStream(name1, callback))
-            {
-                return true;
+                if (File.Exists(name1) && ReadStream(name1, callback))
+                {
+                    return true;
+                }
+                if (File.Exists(name2) && ReadStream(name2, callback))
+                {
+                    return true;
+                }
+                return false;
             }
-            if (File.Exists(name2) && ReadStream(name2, callback))
-            {
-                return true;
-            }
-            //if (File.Exists(name3) && ReadStream(name3, callback))
-            //{
-            //    return true;
-            //}
-            return false;
         }
 
         private static bool ReadStream(string file, StreamCallback callback)
@@ -158,31 +161,34 @@ namespace XDM.Core.IO
 
         public static bool WriteStream(string fileName, string folder, StreamCallback callback)
         {
-            try
+            lock (GetLock(fileName, folder))
             {
-                var name1 = Path.Combine(folder, $"{fileName}.1");
-                var name2 = Path.Combine(folder, $"{fileName}.2");
-                var name3 = Path.Combine(folder, $"{fileName}.3.{Guid.NewGuid()}");
+                try
+                {
+                    var name1 = Path.Combine(folder, $"{fileName}.1");
+                    var name2 = Path.Combine(folder, $"{fileName}.2");
+                    var name3 = Path.Combine(folder, $"{fileName}.3.{Guid.NewGuid()}");
 
-                if (!File.Exists(name1))
-                {
-                    WriteStream(name1, callback);
-                    return true;
+                    if (!File.Exists(name1))
+                    {
+                        WriteStream(name1, callback);
+                        return true;
+                    }
+                    else
+                    {
+                        WriteStream(name2, callback);
+                        File.Move(name1, name3);
+                        File.Move(name2, name1);
+                        File.Move(name3, name2);
+                        return true;
+                    }
                 }
-                else
+                catch (Exception ex)
                 {
-                    WriteStream(name2, callback);
-                    File.Move(name1, name3);
-                    File.Move(name2, name1);
-                    File.Move(name3, name2);
+                    Log.Debug(ex, "TransactedWriter.Write");
                 }
                 return false;
             }
-            catch (Exception ex)
-            {
-                Log.Debug(ex, "TransactedWriter.Write");
-            }
-            return false;
         }
 
         public static byte[]? ReadBytes(string fileName, string folder)
