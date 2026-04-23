@@ -340,6 +340,7 @@ namespace XDM.Core.Downloader.Adaptive.Hls
                     if (c.Downloaded > 0) totalDownloadedBytes += c.Downloaded;
                 });
                 ticksAtDownloadStartOrResume = Helpers.TickCount();
+                lastDownloaded = totalDownloadedBytes;
                 this.lastProgress = (count * 100) / _chunks.Count;
                 Log.Debug("Already downloaded: " + count + " Total: " + _chunks.Count);
             }

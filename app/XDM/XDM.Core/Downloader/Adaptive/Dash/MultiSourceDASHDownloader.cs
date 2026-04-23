@@ -232,6 +232,7 @@ namespace XDM.Core.Downloader.Adaptive.Dash
             });
             this.lastProgress = (count * 100) / _chunks.Count;
             ticksAtDownloadStartOrResume = Helpers.TickCount();
+            lastDownloaded = totalDownloadedBytes;
             Log.Debug("Already downloaded: " + count);
         }
 

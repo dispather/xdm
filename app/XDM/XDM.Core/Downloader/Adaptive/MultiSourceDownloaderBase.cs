@@ -123,6 +123,7 @@ namespace XDM.Core.Downloader.Adaptive
             {
                 Directory.CreateDirectory(_state.TempDirectory);
                 ticksAtDownloadStartOrResume = Helpers.TickCount();
+                lastDownloaded = totalDownloadedBytes;
                 SaveState();
                 if (start)
                 {
@@ -176,6 +177,7 @@ namespace XDM.Core.Downloader.Adaptive
                     {
                         Log.Debug("Chunk restore failed");
                         ticksAtDownloadStartOrResume = Helpers.TickCount();
+                        lastDownloaded = totalDownloadedBytes;
                         Download();
                         return;
                     }
@@ -226,10 +228,10 @@ namespace XDM.Core.Downloader.Adaptive
 
         protected virtual void SaveChunkState()
         {
-            if (_chunks == null) return;
             try
             {
                 rwLock.EnterWriteLock();
+                if (_chunks == null) return;
                 TransactedIO.WriteStream("chunks.db", _state.TempDirectory, ChunkStateToBytes);
             }
             finally
@@ -304,23 +306,38 @@ namespace XDM.Core.Downloader.Adaptive
         {
             Log.Debug("Starting thread for range: " + startIndex + " -> " + endIndex);
 
-            var count = 0;
             new Thread(() =>
             {
                 Log.Debug("Inside thread");
+                var count = 0;
                 for (var i = startIndex; i <= endIndex; i++)
                 {
                     if (this._cancellationTokenSource.IsCancellationRequested)
                     {
+                        for (var j = i; j <= endIndex; j++)
+                        {
+                            if (j < _chunks.Count && _chunks[j].ChunkState != ChunkState.Finished)
+                            {
+                                latch.CountDown();
+                            }
+                        }
                         break;
                     }
-                    var chunk = _chunks[i];
-                    if (chunk.ChunkState == ChunkState.Finished)
+                    try
                     {
-                        continue;
+                        var chunk = _chunks[i];
+                        if (chunk.ChunkState == ChunkState.Finished)
+                        {
+                            continue;
+                        }
+                        DownloadChunk(chunk, latch);
+                        count++;
                     }
-                    DownloadChunk(chunk, latch);
-                    count++;
+                    catch (Exception ex)
+                    {
+                        Log.Debug(ex, "DownloadChunkRange iteration failed at index " + i);
+                        latch.CountDown();
+                    }
                 }
                 Log.Debug("Finished chunk-count: " + count);
             }).Start();
@@ -392,6 +409,7 @@ namespace XDM.Core.Downloader.Adaptive
 
         private void ChunkDataReceived(object sender, ChunkDownloadedEventArgs args)
         {
+            bool shouldEmit;
             try
             {
                 rwLock.EnterWriteLock();
@@ -399,33 +417,43 @@ namespace XDM.Core.Downloader.Adaptive
                 totalDownloadedBytes += args.Downloaded;
                 downloadedBytesSinceStartOrResume += args.Downloaded;
                 var ticksElapsed = tick - lastUpdated;
-                if (ticksElapsed >= 2000)
+                shouldEmit = ticksElapsed >= 2000;
+                if (shouldEmit)
                 {
-                    var downloadedCount = _chunks.FindAll(c => c.ChunkState == ChunkState.Finished).Count;
-                    progressResult.Progress = (int)(downloadedCount * 100 / this._chunks.Count);
+                    var downloadedCount = 0;
+                    var chunksCount = _chunks.Count;
+                    for (int i = 0; i < chunksCount; i++)
+                    {
+                        if (_chunks[i].ChunkState == ChunkState.Finished) downloadedCount++;
+                    }
+                    progressResult.Progress = chunksCount > 0 ? (int)(downloadedCount * 100 / chunksCount) : 0;
                     progressResult.Downloaded = totalDownloadedBytes;
                     var prgDiff = progressResult.Progress - lastProgress;
                     lastProgress = progressResult.Progress;
                     if (prgDiff > 0)
                     {
-                        var eta = (ticksElapsed * (100 - progressResult.Progress) / 1000 * prgDiff);
+                        var eta = ((long)(100 - progressResult.Progress) * ticksElapsed) / (1000L * prgDiff);
                         progressResult.Eta = eta;
                     }
-                    var timeDiff = tick - ticksAtDownloadStartOrResume;
-                    if (timeDiff > 0)
+                    if (ticksElapsed > 0)
                     {
-                        progressResult.DownloadSpeed = (downloadedBytesSinceStartOrResume * 1000.0) / timeDiff;
+                        progressResult.DownloadSpeed = ((totalDownloadedBytes - lastDownloaded) * 1000.0) / ticksElapsed;
                     }
+                    lastDownloaded = totalDownloadedBytes;
                     lastUpdated = tick;
-                    ProgressChanged?.Invoke(this, progressResult);
-                    SaveChunkState();
                 }
-                this.ThrottleIfNeeded();
             }
             finally
             {
                 rwLock.ExitWriteLock();
             }
+
+            if (shouldEmit)
+            {
+                ProgressChanged?.Invoke(this, progressResult);
+                SaveChunkState();
+            }
+            this.ThrottleIfNeeded();
         }
 
         private void MimeTypeReceived(object sender, MimeTypeReceivedEventArgs args)
@@ -546,40 +574,48 @@ namespace XDM.Core.Downloader.Adaptive
                 throw new AssembleFailedException(ErrorCode.Generic); //TODO: Add more info about error
             }
 
-            mediaProcessor.ProgressChanged += (s, e) => this.AssembingProgressChanged.Invoke(this, e);
-
-            var videoFile = Path.Combine(_state.TempDirectory, "1_" + TargetFileName + _state.VideoContainerFormat);
-            var audioFile = Path.Combine(_state.TempDirectory, "2_" + TargetFileName + _state.AudioContainerFormat);
-
-            ConcatSegments(this._chunks.Where(c => c.StreamIndex == 0).Select(c => this._chunkStreamMap.GetStream(c.Id)),
-                            videoFile);
-            ConcatSegments(this._chunks.Where(c => c.StreamIndex == 1).Select(c => this._chunkStreamMap.GetStream(c.Id)),
-                audioFile);
-            if (this._cancellationTokenSource.IsCancellationRequested) return;
-
-            var res = mediaProcessor.MergeAudioVideStream(videoFile, audioFile, TargetFile,
-                this._cancellationTokenSource, out long totalSize);
-            if (this._cancellationTokenSource.IsCancellationRequested) return;
-            if (res != MediaProcessingResult.Success)
+            EventHandler<ProgressResultEventArgs> assembleProgressHandler =
+                (s, e) => this.AssembingProgressChanged?.Invoke(this, e);
+            mediaProcessor.ProgressChanged += assembleProgressHandler;
+            try
             {
-                //try with matroska container
-                var name = Path.GetFileNameWithoutExtension(TargetFileName);
-                TargetFileName = name + ".mkv";
-                this.TargetFileName = FileHelper.GetUniqueFileName(this.TargetFileName, this.TargetDir);
-                if (mediaProcessor.MergeAudioVideStream(videoFile, audioFile, TargetFile,
-                this._cancellationTokenSource, out totalSize) != MediaProcessingResult.Success)
+                var videoFile = Path.Combine(_state.TempDirectory, "1_" + TargetFileName + _state.VideoContainerFormat);
+                var audioFile = Path.Combine(_state.TempDirectory, "2_" + TargetFileName + _state.AudioContainerFormat);
+
+                ConcatSegments(this._chunks.Where(c => c.StreamIndex == 0).Select(c => this._chunkStreamMap.GetStream(c.Id)),
+                                videoFile);
+                ConcatSegments(this._chunks.Where(c => c.StreamIndex == 1).Select(c => this._chunkStreamMap.GetStream(c.Id)),
+                    audioFile);
+                if (this._cancellationTokenSource.IsCancellationRequested) return;
+
+                var res = mediaProcessor.MergeAudioVideStream(videoFile, audioFile, TargetFile,
+                    this._cancellationTokenSource, out long totalSize);
+                if (this._cancellationTokenSource.IsCancellationRequested) return;
+                if (res != MediaProcessingResult.Success)
                 {
                     //try with matroska container
-                    throw new AssembleFailedException(
-                        res == MediaProcessingResult.AppNotFound ? ErrorCode.FFmpegNotFound :
-                                ErrorCode.FFmpegError); //TODO: Add more info about error
+                    var name = Path.GetFileNameWithoutExtension(TargetFileName);
+                    TargetFileName = name + ".mkv";
+                    this.TargetFileName = FileHelper.GetUniqueFileName(this.TargetFileName, this.TargetDir);
+                    if (mediaProcessor.MergeAudioVideStream(videoFile, audioFile, TargetFile,
+                    this._cancellationTokenSource, out totalSize) != MediaProcessingResult.Success)
+                    {
+                        //try with matroska container
+                        throw new AssembleFailedException(
+                            res == MediaProcessingResult.AppNotFound ? ErrorCode.FFmpegNotFound :
+                                    ErrorCode.FFmpegError); //TODO: Add more info about error
+                    }
                 }
+
+                if (this._cancellationTokenSource.IsCancellationRequested) return;
+                DeleteFileParts();
+
+                this._state.FileSize = totalSize;
             }
-
-            if (this._cancellationTokenSource.IsCancellationRequested) return;
-            DeleteFileParts();
-
-            this._state.FileSize = totalSize;
+            finally
+            {
+                mediaProcessor.ProgressChanged -= assembleProgressHandler;
+            }
         }
 
         private void DeleteFileParts()
@@ -693,6 +729,10 @@ namespace XDM.Core.Downloader.Adaptive
             {
                 Log.Debug(ex, "Exception while disposing http client");
             }
+            try { if (_state?.TempDirectory != null) TransactedIO.ReleaseLock("chunks.db", _state.TempDirectory); } catch { }
+            try { _cancellationTokenSource?.Dispose(); } catch (Exception ex) { Log.Debug(ex, "CTS dispose"); }
+            try { _cancellationTokenSourceStateSaver?.Dispose(); } catch (Exception ex) { Log.Debug(ex, "CTS saver dispose"); }
+            try { rwLock?.Dispose(); } catch (Exception ex) { Log.Debug(ex, "rwLock dispose"); }
         }
 
         public long GetTotalDownloaded() => this.totalDownloadedBytes;
