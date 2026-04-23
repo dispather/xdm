@@ -175,6 +175,7 @@ namespace XDM.Core.Downloader.Adaptive
                     if (_chunks == null)
                     {
                         Log.Debug("Chunk restore failed");
+                        ticksAtDownloadStartOrResume = Helpers.TickCount();
                         Download();
                         return;
                     }
