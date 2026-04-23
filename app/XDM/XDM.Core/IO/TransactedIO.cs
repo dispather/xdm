@@ -16,6 +16,11 @@ namespace XDM.Core.IO
         private static object GetLock(string fileName, string folder)
             => fileLocks.GetOrAdd(Path.Combine(folder, fileName), _ => new object());
 
+        public static void ReleaseLock(string fileName, string folder)
+        {
+            fileLocks.TryRemove(Path.Combine(folder, fileName), out _);
+        }
+
         public static bool Write(string text, string fileName, string folder)
         {
             try
