@@ -61,6 +61,7 @@ namespace XDM.GtkUI.Dialogs.DownloadComplete
             GtkHelper.AttachSafeDispose(this);
         }
 
+        [GLib.ConnectBefore]
         private void TxtDontShowCompleteDialog_ActivateLink(object o, ActivateLinkArgs args)
         {
             args.RetVal = true;
