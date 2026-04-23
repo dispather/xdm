@@ -258,7 +258,7 @@ namespace XDM.Core
 
             foreach (var item in list)
             {
-                if (liveDownloads.ContainsKey(item.Key) || queuedDownloads.ContainsKey(item.Key)) return;
+                if (liveDownloads.ContainsKey(item.Key) || queuedDownloads.ContainsKey(item.Key)) continue;
                 if (liveDownloads.Count >= Config.Instance.MaxParallelDownloads)
                 {
                     queuedDownloads.Add(item.Key, nonInteractive);
@@ -619,7 +619,7 @@ namespace XDM.Core
                 download.Probed -= HandleProbeResult;
                 download.Finished -= DownloadFinished;
                 download.ProgressChanged -= DownloadProgressChanged;
-                download.AssembingProgressChanged += AssembleProgressChanged;
+                download.AssembingProgressChanged -= AssembleProgressChanged;
                 download.Cancelled -= DownloadCancelled;
                 download.Failed -= DownloadFailed;
             }
