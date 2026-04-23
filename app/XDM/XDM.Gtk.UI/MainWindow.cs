@@ -760,6 +760,7 @@ namespace XDM.GtkUI
                 SelectionChanged?.Invoke(this, EventArgs.Empty);
             };
 
+            lvInprogress.ButtonPressEvent += PreserveMultiSelectOnRightClick;
             lvInprogress.ButtonReleaseEvent += (a, b) =>
             {
                 if (b.Event.Type == Gdk.EventType.ButtonRelease && b.Event.Button == 3)
@@ -893,6 +894,7 @@ namespace XDM.GtkUI
                 SelectionChanged?.Invoke(this, EventArgs.Empty);
             };
 
+            lvFinished.ButtonPressEvent += PreserveMultiSelectOnRightClick;
             lvFinished.ButtonReleaseEvent += (a, b) =>
             {
                 if (b.Event.Type == Gdk.EventType.ButtonRelease && b.Event.Button == 3)
@@ -1319,6 +1321,18 @@ namespace XDM.GtkUI
                 this.Show();
             }
             this.Present();
+        }
+
+        [GLib.ConnectBefore]
+        private void PreserveMultiSelectOnRightClick(object o, ButtonPressEventArgs args)
+        {
+            if (args.Event.Button != 3 || args.Event.Type != Gdk.EventType.ButtonPress) return;
+            if (o is not TreeView tv) return;
+            if (!tv.GetPathAtPos((int)args.Event.X, (int)args.Event.Y, out TreePath path)) return;
+            if (tv.Selection.PathIsSelected(path))
+            {
+                args.RetVal = true;
+            }
         }
     }
 }
