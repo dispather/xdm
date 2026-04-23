@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using Gtk;
 using Application = Gtk.Application;
 using IoPath = System.IO.Path;
@@ -131,11 +132,90 @@ namespace XDM.GtkUI
 
             statusIcon = new StatusIcon(GtkHelper.LoadSvg("xdm-logo", 128));
             statusIcon.Activate += StatusIcon_Activate;
+            statusIcon.PopupMenu += StatusIcon_PopupMenu;
         }
+
+        private Menu? trayMenu;
 
         private void StatusIcon_Activate(object? sender, EventArgs e)
         {
             ShowAndActivate();
+        }
+
+        private void StatusIcon_PopupMenu(object? o, PopupMenuArgs args)
+        {
+            if (trayMenu == null) trayMenu = BuildTrayMenu();
+            trayMenu.ShowAll();
+            var button = args.Args.Length > 0 ? Convert.ToUInt32(args.Args[0]) : 3u;
+            var time   = args.Args.Length > 1 ? Convert.ToUInt32(args.Args[1]) : Global.CurrentEventTime;
+            trayMenu.Popup(null, null, null, button, time);
+        }
+
+        private Menu BuildTrayMenu()
+        {
+            string L(string key, string fallback)
+            {
+                var v = TextResource.GetText(key);
+                return string.IsNullOrEmpty(v) ? fallback : v;
+            }
+
+            var menu = new Menu();
+
+            var miShow = new MenuItem(L("LBL_SHOW_XDM", "Show XDM"));
+            miShow.Activated += (_, _) => ShowAndActivate();
+            menu.Append(miShow);
+
+            menu.Append(new SeparatorMenuItem());
+
+            var miNew = new MenuItem(L("LBL_NEW_DOWNLOAD", "New Download..."));
+            miNew.Activated += MenuNewDownload_Click;
+            menu.Append(miNew);
+
+            var miBatch = new MenuItem(L("MENU_BATCH_DOWNLOAD", "Batch Download..."));
+            miBatch.Activated += MenuBatchDownload_Click;
+            menu.Append(miBatch);
+
+            menu.Append(new SeparatorMenuItem());
+
+            var miPauseAll = new MenuItem(L("MENU_PAUSE_ALL", "Pause All"));
+            miPauseAll.Activated += (_, _) =>
+            {
+                var ids = InProgressDownloads
+                    .Select(r => r.Id)
+                    .Where(id => ApplicationContext.CoreService.IsDownloadActive(id))
+                    .ToList();
+                if (ids.Count > 0) ApplicationContext.CoreService.StopDownloads(ids);
+            };
+            menu.Append(miPauseAll);
+
+            var miResumeAll = new MenuItem(L("MENU_RESUME_ALL", "Resume All"));
+            miResumeAll.Activated += (_, _) =>
+            {
+                var dict = new Dictionary<string, DownloadItemBase>();
+                foreach (var r in InProgressDownloads)
+                {
+                    if (!ApplicationContext.CoreService.IsDownloadActive(r.Id))
+                    {
+                        dict[r.Id] = r;
+                    }
+                }
+                if (dict.Count > 0) ApplicationContext.CoreService.ResumeDownload(dict);
+            };
+            menu.Append(miResumeAll);
+
+            menu.Append(new SeparatorMenuItem());
+
+            var miSettings = new MenuItem(L("TITLE_SETTINGS", "Settings..."));
+            miSettings.Activated += MenuSettings_Activated;
+            menu.Append(miSettings);
+
+            menu.Append(new SeparatorMenuItem());
+
+            var miQuit = new MenuItem(L("MENU_EXIT", "Quit"));
+            miQuit.Activated += MenuExit_Activated;
+            menu.Append(miQuit);
+
+            return menu;
         }
 
         private void CreateMenu()
